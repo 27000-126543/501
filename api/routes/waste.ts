@@ -107,8 +107,15 @@ router.post('/register', authMiddleware, (req: AuthRequest, res: Response): void
 router.get('/list', authMiddleware, (req: AuthRequest, res: Response): void => {
   try {
     const { departmentId, status, type, startDate, endDate, page = '1', pageSize = '10' } = req.query as Record<string, string>
+    const user = req.user
     let filtered = [...wasteItems]
-    if (departmentId) filtered = filtered.filter(w => w.departmentId === Number(departmentId))
+
+    if (user?.role === 'department' && user.departmentId) {
+      filtered = filtered.filter(w => w.departmentId === user.departmentId)
+    } else if (departmentId && user && (user.role === 'admin' || user.role === 'manager')) {
+      filtered = filtered.filter(w => w.departmentId === Number(departmentId))
+    }
+
     if (status) filtered = filtered.filter(w => w.status === status)
     if (type) filtered = filtered.filter(w => w.type === type)
     if (startDate) filtered = filtered.filter(w => w.registeredAt >= startDate)

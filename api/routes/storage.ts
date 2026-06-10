@@ -53,11 +53,15 @@ router.get('/containers', authMiddleware, (_req: AuthRequest, res: Response): vo
         name: `容器-${String(c.id).padStart(3, '0')}`,
         type: wasteType,
         typeName: wasteTypeLabelMap[wasteType] ?? containerTypeMap[c.type] ?? c.type,
+        containerType: c.type,
+        containerTypeName: containerTypeMap[c.type] ?? c.type,
         capacity: c.capacity,
         currentWeight: c.currentWeight,
+        remainingCapacity: Math.round((c.capacity - c.currentWeight) * 10) / 10,
         capacityPercent,
         storagePointId: c.storagePointId,
         storagePointName: sp.name,
+        storagePointLocation: sp.location,
         location: sp.name,
         label: wasteTypeLabelMap[wasteType] ?? c.type,
         lastCollectionTime: c.lastCollectionTime,
@@ -88,6 +92,7 @@ router.get('/inventory', authMiddleware, (_req: AuthRequest, res: Response): voi
         typeName: containerTypeMap[c.type] ?? c.type,
         percentage,
         hoursSinceCollection,
+        remainingCapacity: Math.round((c.capacity - c.currentWeight) * 10) / 10,
       }
     })
     res.json({ success: true, data: inventory })
@@ -98,7 +103,7 @@ router.get('/inventory', authMiddleware, (_req: AuthRequest, res: Response): voi
 
 router.post('/recommend', authMiddleware, (req: AuthRequest, res: Response): void => {
   try {
-    const { wasteType, weight } = req.body
+    const { wasteType, weight, departmentId } = req.body
     if (!wasteType || !weight) {
       res.status(400).json({ success: false, error: '缺少废物类型或重量' })
       return
@@ -108,8 +113,9 @@ router.post('/recommend', authMiddleware, (req: AuthRequest, res: Response): voi
       res.status(400).json({ success: false, error: '无效的废物类型' })
       return
     }
+    const numWeight = Number(weight)
     const candidates = containers
-      .filter(c => compatibleTypes.includes(c.type) && (c.capacity - c.currentWeight) >= weight)
+      .filter(c => compatibleTypes.includes(c.type) && (c.capacity - c.currentWeight) >= numWeight)
       .sort((a, b) => {
         const pctA = a.currentWeight / a.capacity
         const pctB = b.currentWeight / b.capacity
@@ -121,13 +127,27 @@ router.post('/recommend', authMiddleware, (req: AuthRequest, res: Response): voi
     }
     const recommended = candidates[0]
     const sp = storagePoints.find(s => s.id === recommended.storagePointId)!
+    const remainingCapacity = recommended.capacity - recommended.currentWeight
+    const percentage = Math.round((recommended.currentWeight / recommended.capacity) * 100)
+    const afterPercentage = Math.round(((recommended.currentWeight + numWeight) / recommended.capacity) * 100)
+
     res.json({
       success: true,
       data: {
-        container: recommended,
-        storagePoint: sp,
-        remainingCapacity: recommended.capacity - recommended.currentWeight,
-        percentage: Math.round((recommended.currentWeight / recommended.capacity) * 100),
+        containerId: recommended.id,
+        containerType: recommended.type,
+        containerName: containerTypeMap[recommended.type] ?? recommended.type,
+        storagePointId: sp.id,
+        storagePointName: sp.name,
+        storagePointLocation: sp.location,
+        capacity: recommended.capacity,
+        currentWeight: recommended.currentWeight,
+        remainingCapacity: Math.round(remainingCapacity * 10) / 10,
+        percentage,
+        afterFillPercentage: afterPercentage,
+        wasteType,
+        wasteTypeName: wasteTypeLabelMap[wasteType] ?? wasteType,
+        recommendationReason: `该容器已有 ${recommended.currentWeight}kg，放入 ${numWeight}kg 后总重 ${recommended.currentWeight + numWeight}kg，利用率 ${afterPercentage}%，最合适`,
       },
     })
   } catch (error) {
@@ -152,6 +172,7 @@ router.get('/alerts', authMiddleware, (_req: AuthRequest, res: Response): void =
         ...c,
         storagePointName: storagePoints.find(s => s.id === c.storagePointId)?.name ?? '',
         percentage: Math.round((c.currentWeight / c.capacity) * 100),
+        containerName: containerTypeMap[c.type] ?? c.type,
       }))
     res.json({ success: true, data: { overdueItems, fullContainers } })
   } catch (error) {

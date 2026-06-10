@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Biohazard, Scissors, Microscope, FlaskConical, Pill, Copy, Check, X, Plus, Minus } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import { Biohazard, Scissors, Microscope, FlaskConical, Pill, Copy, Check, X, Plus, Minus, Package, MapPin, Gauge, Sparkles, Clock, User } from 'lucide-react';
 import { api } from '@/store';
 import useAuthStore from '@/store';
 
@@ -14,34 +14,41 @@ const WASTE_TYPES = [
 const DEPARTMENTS = [
   { id: 1, name: '内科' },
   { id: 2, name: '外科' },
-  { id: 3, name: '急诊科' },
-  { id: 4, name: '检验科' },
-  { id: 5, name: '妇产科' },
-  { id: 6, name: '药剂科' },
+  { id: 3, name: '妇产科' },
+  { id: 4, name: '儿科' },
+  { id: 5, name: '急诊科' },
+  { id: 6, name: '检验科' },
 ];
 
-const CONTAINER_MAP: Record<string, string> = {
-  infectious: '黄色医疗废物包装袋 (容量20L)',
-  sharps: '利器盒 (容量5L)',
-  pathological: '双层黄色包装袋 (容量10L)',
-  chemical: '专用化学废物容器 (容量15L)',
-  pharmaceutical: '药品废物专用箱 (容量10L)',
-};
-
-interface Registration {
-  id: string;
-  tagCode: string;
-  type: string;
-  weight: number;
-  department: string;
-  status: string;
-  time: string;
+interface RecommendResult {
+  containerId: number;
+  containerType: string;
+  containerName: string;
+  storagePointId: number;
+  storagePointName: string;
+  storagePointLocation: string;
+  capacity: number;
+  currentWeight: number;
+  remainingCapacity: number;
+  percentage: number;
+  afterFillPercentage: number;
+  wasteType: string;
+  wasteTypeName: string;
+  recommendationReason: string;
 }
 
-interface RecommendResult {
-  containerId: string;
-  containerName: string;
-  remainingCapacity: number;
+interface WasteRecord {
+  id: number;
+  tagCode: string;
+  type: string;
+  typeName: string;
+  weight: number;
+  status: string;
+  statusName: string;
+  departmentName: string;
+  registeredAt: string;
+  containerName?: string;
+  storagePointName?: string;
 }
 
 function TagCodeModal({ tagCode, onClose }: { tagCode: string; onClose: () => void }) {
@@ -93,16 +100,35 @@ export default function Register() {
   const [description, setDescription] = useState('');
   const [departmentId, setDepartmentId] = useState<number | null>(user?.departmentId ?? null);
   const [recommend, setRecommend] = useState<RecommendResult | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [recommendLoading, setRecommendLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [tagCode, setTagCode] = useState('');
-  const [records, setRecords] = useState<Registration[]>([
-    { id: '1', tagCode: 'MW20240610001', type: '感染性', weight: 2.5, department: '内科', status: '已暂存', time: '10:32' },
-    { id: '2', tagCode: 'MW20240610002', type: '损伤性', weight: 0.8, department: '外科', status: '待转运', time: '10:15' },
-    { id: '3', tagCode: 'MW20240610003', type: '化学性', weight: 1.2, department: '检验科', status: '已暂存', time: '09:48' },
-  ]);
+  const [records, setRecords] = useState<WasteRecord[]>([]);
+  const [recordsLoading, setRecordsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
 
-  const isAdmin = user?.role === 'admin';
+  const isDeptRole = user?.role === 'department';
+  const isAdmin = user?.role === 'admin' || user?.role === 'manager';
   const departmentName = DEPARTMENTS.find((d) => d.id === departmentId)?.name || (user?.departmentId ? DEPARTMENTS.find((d) => d.id === user.departmentId)?.name : '') || '未设置';
+
+  const fetchRecords = useCallback(async () => {
+    setRecordsLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.append('pageSize', '10');
+      params.append('page', '1');
+      const data = await api<{ items: WasteRecord[]; total: number }>(`/waste/list?${params.toString()}`);
+      setRecords(data.items);
+    } catch (err: any) {
+      console.error('获取登记记录失败:', err.message);
+    }
+    setRecordsLoading(false);
+  }, []);
+
+  useEffect(() => {
+    fetchRecords();
+  }, [fetchRecords]);
 
   useEffect(() => {
     const fetchRecommend = async () => {
@@ -110,43 +136,52 @@ export default function Register() {
         setRecommend(null);
         return;
       }
+      setRecommendLoading(true);
       try {
         const data = await api<RecommendResult>('/storage/recommend', {
           method: 'POST',
-          body: JSON.stringify({ wasteType: selectedType, weight }),
+          body: JSON.stringify({ wasteType: selectedType, weight, departmentId }),
         });
         setRecommend(data);
       } catch {
         setRecommend(null);
       }
+      setRecommendLoading(false);
     };
-    fetchRecommend();
-  }, [selectedType, weight]);
+    const timer = setTimeout(fetchRecommend, 300);
+    return () => clearTimeout(timer);
+  }, [selectedType, weight, departmentId]);
 
   const handleSubmit = async () => {
     if (!selectedType || weight <= 0 || !departmentId) return;
-    setLoading(true);
+    setSubmitting(true);
+    setErrorMsg('');
+    setSuccessMsg('');
     try {
-      const data = await api<{ id: string; tagCode: string }>('/waste/register', {
+      const data = await api<{ id: number; tagCode: string }>('/waste/register', {
         method: 'POST',
-        body: JSON.stringify({ type: selectedType, weight, departmentId, description }),
+        body: JSON.stringify({
+          type: selectedType,
+          weight,
+          departmentId,
+          description,
+          containerId: recommend?.containerId,
+        }),
       });
       setTagCode(data.tagCode);
-      const typeLabel = WASTE_TYPES.find((t) => t.id === selectedType)?.label || selectedType;
-      setRecords((prev) => [
-        { id: data.id, tagCode: data.tagCode, type: typeLabel, weight, department: departmentName, status: '已暂存', time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) },
-        ...prev,
-      ]);
-    } catch {
-      const code = `MW${Date.now().toString().slice(-10)}`;
-      setTagCode(code);
-      const typeLabel = WASTE_TYPES.find((t) => t.id === selectedType)?.label || selectedType;
-      setRecords((prev) => [
-        { id: Date.now().toString(), tagCode: code, type: typeLabel, weight, department: departmentName, status: '已暂存', time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) },
-        ...prev,
-      ]);
+      setSuccessMsg('登记成功！');
+      setTimeout(() => {
+        setSuccessMsg('');
+      }, 3000);
+      fetchRecords();
+      setSelectedType('');
+      setWeight(0);
+      setDescription('');
+      setRecommend(null);
+    } catch (err: any) {
+      setErrorMsg(err.message || '登记失败');
     }
-    setLoading(false);
+    setSubmitting(false);
   };
 
   const adjustWeight = (delta: number) => {
@@ -154,14 +189,33 @@ export default function Register() {
   };
 
   const statusColor: Record<string, string> = {
-    '已暂存': 'bg-green-50 text-green-600',
-    '待转运': 'bg-amber-50 text-amber-600',
-    '转运中': 'bg-blue-50 text-blue-600',
+    registered: 'bg-blue-50 text-blue-600',
+    stored: 'bg-amber-50 text-amber-600',
+    transported: 'bg-purple-50 text-purple-600',
+    received: 'bg-cyan-50 text-cyan-600',
+    disposed: 'bg-green-50 text-green-600',
+    exception: 'bg-red-50 text-red-600',
   };
+
+  const fillPercentage = recommend ? recommend.afterFillPercentage : 0;
+  const fillColor = fillPercentage >= 90 ? 'bg-red-500' : fillPercentage >= 70 ? 'bg-amber-500' : 'bg-green-500';
 
   return (
     <div className="grid grid-cols-5 gap-6">
       <div className="col-span-3 space-y-6">
+        {errorMsg && (
+          <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl flex items-center gap-3 animate-slide-up">
+            <X className="w-5 h-5 flex-shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+        {successMsg && (
+          <div className="bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded-xl flex items-center gap-3 animate-slide-up">
+            <Check className="w-5 h-5 flex-shrink-0" />
+            <span>{successMsg}</span>
+          </div>
+        )}
+
         <div className="bg-white rounded-xl p-6 shadow-sm border border-slate-100">
           <h3 className="text-lg font-bold text-slate-800 mb-4">废弃物类型</h3>
           <div className="grid grid-cols-5 gap-3">
@@ -229,6 +283,86 @@ export default function Register() {
           </div>
         )}
 
+        {isDeptRole && (
+          <div className="bg-primary-50 rounded-xl p-4 border border-primary-100">
+            <p className="text-sm text-primary-700 flex items-center gap-2">
+              <User className="w-4 h-4" />
+              登记科室：<span className="font-medium">{departmentName}</span>
+            </p>
+          </div>
+        )}
+
+        {selectedType && weight > 0 && (
+          <div className="bg-gradient-to-br from-primary-50 to-amber-50 rounded-xl p-5 border border-primary-100 animate-slide-up">
+            <div className="flex items-center gap-2 mb-3">
+              <Sparkles className="w-5 h-5 text-primary-600" />
+              <h3 className="text-base font-bold text-slate-800">智能推荐容器</h3>
+            </div>
+            {recommendLoading ? (
+              <div className="text-sm text-slate-500 py-4 text-center">推荐中...</div>
+            ) : recommend ? (
+              <div className="space-y-3">
+                <div className="bg-white rounded-lg p-4 shadow-sm">
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <p className="font-medium text-slate-800 flex items-center gap-2">
+                        <Package className="w-4 h-4 text-primary-600" />
+                        {recommend.containerName}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-1">编号：容器-{String(recommend.containerId).padStart(3, '0')}</p>
+                    </div>
+                    <span className="px-2 py-1 bg-green-100 text-green-700 text-xs font-medium rounded-full">
+                      推荐
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="bg-white rounded-lg p-3 shadow-sm">
+                    <p className="text-xs text-slate-500 flex items-center gap-1">
+                      <MapPin className="w-3 h-3" />
+                      暂存点
+                    </p>
+                    <p className="text-sm font-medium text-slate-700 mt-0.5">{recommend.storagePointName}</p>
+                    <p className="text-xs text-slate-400">{recommend.storagePointLocation}</p>
+                  </div>
+                  <div className="bg-white rounded-lg p-3 shadow-sm">
+                    <p className="text-xs text-slate-500 flex items-center gap-1">
+                      <Gauge className="w-3 h-3" />
+                      容量信息
+                    </p>
+                    <p className="text-sm font-medium text-slate-700 mt-0.5">
+                      剩余 {recommend.remainingCapacity}kg / 总 {recommend.capacity}kg
+                    </p>
+                    <p className="text-xs text-slate-400">当前已装 {recommend.currentWeight}kg</p>
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-lg p-3 shadow-sm">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs text-slate-500">放入后预计容量</span>
+                    <span className="text-xs font-medium text-slate-700">{recommend.afterFillPercentage}%</span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full ${fillColor} transition-all duration-300 rounded-full`}
+                      style={{ width: `${Math.min(100, recommend.afterFillPercentage)}%` }}
+                    />
+                  </div>
+                </div>
+
+                <p className="text-xs text-primary-600 bg-primary-50/50 px-3 py-2 rounded-lg">
+                  💡 {recommend.recommendationReason}
+                </p>
+              </div>
+            ) : (
+              <div className="text-sm text-slate-500 py-4 text-center">
+                暂无合适的容器推荐，请调整重量或类型
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="bg-white rounded-xl p-6 shadow-sm border border-slate-100">
           <h3 className="text-lg font-bold text-slate-800 mb-4">备注说明</h3>
           <textarea
@@ -240,56 +374,59 @@ export default function Register() {
           />
         </div>
 
-        {selectedType && (
-          <div className="bg-primary-50 rounded-xl p-4 border border-primary-100 animate-slide-up">
-            <p className="text-sm text-primary-700 font-medium">推荐容器</p>
-            {recommend ? (
-              <div className="mt-1">
-                <p className="text-sm text-primary-600">{recommend.containerName}</p>
-                <p className="text-xs text-primary-500 mt-0.5">剩余容量: {recommend.remainingCapacity}L</p>
-              </div>
-            ) : (
-              <p className="text-sm text-primary-600 mt-1">{CONTAINER_MAP[selectedType]}</p>
-            )}
-          </div>
-        )}
-
-        <div className="bg-white rounded-xl p-6 shadow-sm border border-slate-100">
-          <div className="flex items-center justify-between mb-3">
-            <p className="text-sm text-slate-500">登记科室</p>
-            <p className="text-sm font-medium text-slate-700">{departmentName}</p>
-          </div>
-          <button
-            onClick={handleSubmit}
-            disabled={!selectedType || weight <= 0 || !departmentId || loading}
-            className="w-full py-3 bg-gradient-to-r from-primary-600 to-primary-700 text-white font-medium rounded-xl hover:from-primary-500 hover:to-primary-600 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg shadow-primary-500/20"
-          >
-            {loading ? '提交中...' : '提交登记'}
-          </button>
-        </div>
+        <button
+          onClick={handleSubmit}
+          disabled={!selectedType || weight <= 0 || !departmentId || submitting}
+          className="w-full py-3.5 bg-gradient-to-r from-primary-600 to-primary-700 text-white font-medium rounded-xl hover:from-primary-500 hover:to-primary-600 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg shadow-primary-500/20"
+        >
+          {submitting ? '提交中...' : '提交登记'}
+        </button>
       </div>
 
       <div className="col-span-2">
-        <div className="bg-white rounded-xl p-6 shadow-sm border border-slate-100">
-          <h3 className="text-lg font-bold text-slate-800 mb-4">最近登记</h3>
-          <div className="space-y-3">
-            {records.map((record) => (
-              <div key={record.id} className="p-4 rounded-xl bg-slate-50 hover:bg-slate-100 transition-colors">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="font-mono text-sm font-semibold text-primary-700">{record.tagCode}</span>
-                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${statusColor[record.status] || 'bg-slate-100 text-slate-500'}`}>
-                    {record.status}
-                  </span>
-                </div>
-                <div className="flex items-center gap-4 text-xs text-slate-500">
-                  <span>{record.type}</span>
-                  <span className="font-mono">{record.weight}kg</span>
-                  <span>{record.department}</span>
-                  <span>{record.time}</span>
-                </div>
-              </div>
-            ))}
+        <div className="bg-white rounded-xl p-6 shadow-sm border border-slate-100 sticky top-20">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-lg font-bold text-slate-800">最近登记</h3>
+            <span className="text-xs text-slate-400">
+              {isDeptRole ? '本科室' : '全部'}
+            </span>
           </div>
+          {recordsLoading ? (
+            <div className="py-8 text-center text-slate-400 text-sm">加载中...</div>
+          ) : records.length === 0 ? (
+            <div className="py-8 text-center">
+              <Clock className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+              <p className="text-sm text-slate-400">暂无登记记录</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {records.map((record) => (
+                <div key={record.id} className="p-4 rounded-xl bg-slate-50 hover:bg-slate-100 transition-colors">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="font-mono text-sm font-semibold text-primary-700">{record.tagCode}</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${statusColor[record.status] || 'bg-slate-100 text-slate-500'}`}>
+                      {record.statusName}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs text-slate-500 flex-wrap">
+                    <span>{record.typeName}</span>
+                    <span className="font-mono">{record.weight}kg</span>
+                    <span>{record.departmentName}</span>
+                  </div>
+                  {record.containerName && (
+                    <div className="mt-2 pt-2 border-t border-slate-200/50 text-xs text-slate-400 flex items-center gap-1">
+                      <Package className="w-3 h-3" />
+                      {record.containerName}
+                      {record.storagePointName && ` · ${record.storagePointName}`}
+                    </div>
+                  )}
+                  <div className="mt-2 text-xs text-slate-400">
+                    {record.registeredAt}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
